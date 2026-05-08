@@ -26,6 +26,18 @@
             </el-tag>
           </template>
         </el-table-column>
+        <el-table-column label="提交方式" width="140" align="center">
+          <template #default="{ row }">
+            <el-tag v-if="row.submitMode === 'AUTO_TIMEOUT'" type="danger" effect="dark">
+              <el-icon><Timer /></el-icon>
+              超时自动提交
+            </el-tag>
+            <el-tag v-else-if="row.submitMode === 'MANUAL'" type="success" effect="plain">
+              手动提交
+            </el-tag>
+            <span v-else class="text-muted">-</span>
+          </template>
+        </el-table-column>
         <el-table-column label="操作" width="180" fixed="right">
           <template #default="{ row }">
             <el-button 
@@ -78,10 +90,9 @@ const getScoreClass = (score) => {
 
 const formatTime = (time) => {
   if (!time) return '-'
-  // 处理 ISO 格式: 2026-02-03T18:31:40.322952718
   if (typeof time === 'string' && time.includes('T')) {
     const [datePart, timePart] = time.split('T')
-    const timeOnly = timePart.split('.')[0] // 去掉纳秒部分
+    const timeOnly = timePart.split('.')[0]
     return `${datePart} ${timeOnly}`
   }
   return time
@@ -113,6 +124,10 @@ onMounted(loadData)
 
   .empty-tip {
     padding: 40px;
+  }
+
+  .text-muted {
+    color: #909399;
   }
 }
 </style>

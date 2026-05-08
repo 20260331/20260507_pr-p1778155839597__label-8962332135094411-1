@@ -56,9 +56,11 @@ CREATE TABLE IF NOT EXISTS exam_record (
     user_id INTEGER NOT NULL,
     paper_id INTEGER NOT NULL,
     start_time DATETIME NOT NULL,
+    end_time DATETIME NOT NULL,
     submit_time DATETIME,
     total_score INTEGER,
     status VARCHAR(20) DEFAULT 'IN_PROGRESS',
+    submit_mode VARCHAR(20),
     grading_status VARCHAR(20) DEFAULT 'PENDING',
     FOREIGN KEY (user_id) REFERENCES sys_user(id),
     FOREIGN KEY (paper_id) REFERENCES paper(id)

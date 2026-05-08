@@ -1,9 +1,12 @@
 <template>
   <div class="exam-take" v-loading="loading">
     <template v-if="record">
-      <!-- Header -->
       <div class="exam-header-bar">
         <div class="exam-title">{{ record.paperTitle }}</div>
+        <div class="auto-save-status" :class="saveStatus">
+          <el-icon><Document /></el-icon>
+          {{ saveStatusText }}
+        </div>
         <div class="exam-timer" :class="{ warning: remainingMinutes < 10 }">
           <el-icon><Clock /></el-icon>
           剩余时间：{{ formatTime(remainingSeconds) }}
@@ -13,7 +16,6 @@
         </el-button>
       </div>
 
-      <!-- Question Navigator -->
       <div class="question-nav">
         <div 
           v-for="(answer, index) in record.answers" 
@@ -26,7 +28,6 @@
         </div>
       </div>
 
-      <!-- Question Content -->
       <div class="question-panel">
         <div v-if="currentQuestion" class="question-content">
           <div class="question-header">
@@ -39,7 +40,6 @@
 
           <div class="q-text">{{ currentQuestion.content }}</div>
 
-          <!-- Choice Questions -->
           <div v-if="isChoiceType(currentQuestion.type)" class="options-area">
             <template v-if="currentQuestion.type === 'SINGLE_CHOICE'">
               <el-radio-group v-model="currentAnswer.userAnswer" class="option-group">
@@ -67,7 +67,6 @@
             </template>
           </div>
 
-          <!-- True/False -->
           <div v-else-if="currentQuestion.type === 'TRUE_FALSE'" class="tf-area">
             <el-radio-group v-model="currentAnswer.userAnswer" class="option-group">
               <el-radio label="TRUE" class="option-item">
@@ -79,7 +78,6 @@
             </el-radio-group>
           </div>
 
-          <!-- Text Answer -->
           <div v-else class="text-area">
             <el-input 
               v-model="currentAnswer.userAnswer" 
@@ -89,7 +87,6 @@
             />
           </div>
 
-          <!-- Navigation -->
           <div class="nav-buttons">
             <el-button @click="prevQuestion" :disabled="currentIndex === 0">
               <el-icon><ArrowLeft /></el-icon>
@@ -110,7 +107,7 @@
 import { ref, computed, onMounted, onUnmounted, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { ElMessage, ElMessageBox } from 'element-plus'
-import { getExamRecord, submitExam } from '@/api'
+import { getExamRecord, saveExamAnswers, submitExam } from '@/api'
 
 const route = useRoute()
 const router = useRouter()
@@ -121,12 +118,21 @@ const record = ref(null)
 const currentIndex = ref(0)
 const remainingSeconds = ref(0)
 const multiAnswer = ref([])
-
+const saveStatus = ref('saved')
 let timer = null
+let autoSaveTimer = null
 
 const currentAnswer = computed(() => record.value?.answers[currentIndex.value])
 const currentQuestion = computed(() => currentAnswer.value?.question)
 const remainingMinutes = computed(() => Math.floor(remainingSeconds.value / 60))
+const saveStatusText = computed(() => {
+  const map = {
+    saved: '答案已保存',
+    saving: '保存中...',
+    error: '保存失败'
+  }
+  return map[saveStatus.value] || ''
+})
 
 const typeMap = {
   SINGLE_CHOICE: '单选题',
@@ -170,6 +176,24 @@ const formatTime = (seconds) => {
   return `${m}:${String(s).padStart(2, '0')}`
 }
 
+const saveAnswers = async () => {
+  if (!record.value) return
+  saveStatus.value = 'saving'
+  try {
+    await saveExamAnswers({
+      examRecordId: record.value.id,
+      answers: record.value.answers.map(a => ({
+        questionId: a.questionId,
+        answer: a.userAnswer
+      }))
+    })
+    saveStatus.value = 'saved'
+  } catch (e) {
+    saveStatus.value = 'error'
+    ElMessage.error('自动保存失败，请检查网络')
+  }
+}
+
 const loadData = async () => {
   loading.value = true
   try {
@@ -177,20 +201,24 @@ const loadData = async () => {
     record.value = res.data
 
     if (record.value.status === 'SUBMITTED') {
-      ElMessage.warning('该考试已提交')
+      if (record.value.submitMode === 'AUTO_TIMEOUT') {
+        await ElMessageBox.alert(
+          '考试时间已到，你的答卷已被系统自动提交。\n\n已作答的答案已保存，未作答题目计 0 分。',
+          '超时自动提交',
+          { type: 'warning', confirmButtonText: '查看成绩' }
+        )
+      } else {
+        ElMessage.warning('该考试已提交')
+      }
       router.push('/score')
       return
     }
 
-    // Calculate remaining time
-    const startTime = new Date(record.value.startTime).getTime()
-    const duration = record.value.answers[0]?.question?.paperId 
-      ? 120 * 60 * 1000 // Default 120 minutes
-      : 120 * 60 * 1000
-    const endTime = startTime + duration
+    const endTime = new Date(record.value.endTime).getTime()
     remainingSeconds.value = Math.max(0, Math.floor((endTime - Date.now()) / 1000))
 
     startTimer()
+    startAutoSave()
   } finally {
     loading.value = false
   }
@@ -202,10 +230,35 @@ const startTimer = () => {
       remainingSeconds.value--
     } else {
       clearInterval(timer)
-      ElMessage.warning('考试时间到，自动提交答卷')
-      handleSubmit()
+      clearInterval(autoSaveTimer)
+      handleTimeoutSubmit()
     }
   }, 1000)
+}
+
+const startAutoSave = () => {
+  autoSaveTimer = setInterval(() => {
+    saveAnswers()
+  }, 15000)
+}
+
+const handleTimeoutSubmit = async () => {
+  ElMessage.warning('考试时间到，正在自动提交答卷...')
+  try {
+    await saveAnswers()
+    await submitExam({
+      examRecordId: record.value.id,
+      answers: record.value.answers.map(a => ({
+        questionId: a.questionId,
+        answer: a.userAnswer
+      })),
+      submitMode: 'AUTO_TIMEOUT'
+    })
+    ElMessage.success('答卷已自动提交，前往查看成绩')
+    router.push('/score')
+  } catch (e) {
+    ElMessage.error('自动提交失败，请手动提交')
+  }
 }
 
 const prevQuestion = () => {
@@ -224,7 +277,6 @@ const updateMultiAnswer = () => {
   currentAnswer.value.userAnswer = multiAnswer.value.sort().join(',')
 }
 
-// Watch for multi-choice sync
 watch(currentIndex, () => {
   if (currentQuestion.value?.type === 'MULTI_CHOICE') {
     multiAnswer.value = currentAnswer.value.userAnswer 
@@ -233,20 +285,23 @@ watch(currentIndex, () => {
   }
 }, { immediate: true })
 
-const handleSubmit = async () => {
-  const unanswered = record.value.answers.filter(a => !a.userAnswer).length
-  if (unanswered > 0) {
-    await ElMessageBox.confirm(
-      `还有 ${unanswered} 道题未作答，确定提交？`,
-      '提示',
-      { type: 'warning', confirmButtonText: '确定', cancelButtonText: '取消' }
-    )
-  } else {
-    await ElMessageBox.confirm('确定提交答卷？', '提示', { type: 'info', confirmButtonText: '确定', cancelButtonText: '取消' })
+const handleSubmit = async (autoSubmit = false) => {
+  if (!autoSubmit) {
+    const unanswered = record.value.answers.filter(a => !a.userAnswer).length
+    if (unanswered > 0) {
+      await ElMessageBox.confirm(
+        `还有 ${unanswered} 道题未作答，确定提交？`,
+        '提示',
+        { type: 'warning', confirmButtonText: '确定', cancelButtonText: '取消' }
+      )
+    } else {
+      await ElMessageBox.confirm('确定提交答卷？', '提示', { type: 'info', confirmButtonText: '确定', cancelButtonText: '取消' })
+    }
   }
 
   submitting.value = true
   try {
+    await saveAnswers()
     await submitExam({
       examRecordId: record.value.id,
       answers: record.value.answers.map(a => ({
@@ -254,7 +309,7 @@ const handleSubmit = async () => {
         answer: a.userAnswer
       }))
     })
-    ElMessage.success('提交成功')
+    ElMessage.success(autoSubmit ? '答卷已自动提交' : '提交成功')
     router.push('/score')
   } finally {
     submitting.value = false
@@ -264,6 +319,7 @@ const handleSubmit = async () => {
 onMounted(loadData)
 onUnmounted(() => {
   if (timer) clearInterval(timer)
+  if (autoSaveTimer) clearInterval(autoSaveTimer)
 })
 </script>
 
@@ -283,6 +339,18 @@ onUnmounted(() => {
       font-size: 18px;
       font-weight: 600;
       flex: 1;
+    }
+
+    .auto-save-status {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      font-size: 13px;
+      color: #909399;
+
+      &.saved { color: #67C23A; }
+      &.saving { color: #E6A23C; }
+      &.error { color: #F56C6C; }
     }
 
     .exam-timer {

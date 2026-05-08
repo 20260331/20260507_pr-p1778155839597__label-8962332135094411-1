@@ -25,6 +25,7 @@ export const aiGenerateQuestions = data => longRequest.post('/paper/ai-generate'
 export const getAvailableExams = () => request.get('/exam/available')
 export const startExam = paperId => request.post(`/exam/start/${paperId}`)
 export const getExamRecord = id => request.get(`/exam/record/${id}`)
+export const saveExamAnswers = data => request.post('/exam/save', data)
 export const submitExam = data => request.post('/exam/submit', data)
 
 // Grading

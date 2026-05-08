@@ -11,6 +11,8 @@ public class SubmitExamRequest {
     
     private List<AnswerItem> answers;
     
+    private String submitMode;
+    
     @Data
     public static class AnswerItem {
         private Long questionId;

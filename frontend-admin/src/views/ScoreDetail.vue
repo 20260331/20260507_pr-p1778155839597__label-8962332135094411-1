@@ -1,12 +1,47 @@
 <template>
   <div class="score-detail" v-loading="loading">
     <template v-if="record">
-      <!-- Summary Card -->
-      <div class="summary-card">
+      <div class="summary-card" :class="{ timeout: record.submitMode === 'AUTO_TIMEOUT' }">
         <div class="summary-left">
-          <h2>{{ record.paperTitle }}</h2>
+          <div class="title-row">
+            <h2>{{ record.paperTitle }}</h2>
+            <el-tag 
+              v-if="record.submitMode === 'AUTO_TIMEOUT'" 
+              type="danger" 
+              effect="dark"
+              size="large"
+              class="timeout-tag"
+            >
+              <el-icon><Timer /></el-icon>
+              超时自动提交
+            </el-tag>
+          </div>
           <div class="summary-info">
+            <span>开始时间：{{ formatTime(record.startTime) }}</span>
+            <span>截止时间：{{ formatTime(record.endTime) }}</span>
             <span>提交时间：{{ formatTime(record.submitTime) }}</span>
+          </div>
+          <div v-if="record.submitMode === 'AUTO_TIMEOUT'" class="timeout-notice">
+            <el-icon><Warning /></el-icon>
+            考试已超时，已自动保存当时已作答的答案并提交。未作答题目计 0 分。
+          </div>
+          <div class="answer-stats">
+            <div class="stat-item answered">
+              <span class="stat-num">{{ answeredCount }}</span>
+              <span class="stat-label">已作答</span>
+            </div>
+            <div class="stat-item unanswered">
+              <span class="stat-num">{{ unansweredCount }}</span>
+              <span class="stat-label">未作答</span>
+            </div>
+            <div class="stat-item correct">
+              <span class="stat-num">{{ correctCount }}</span>
+              <span class="stat-label">答对</span>
+            </div>
+            <div class="stat-item total">
+              <span class="stat-num">{{ record.answers.length }}</span>
+              <span class="stat-label">总题数</span>
+            </div>
           </div>
         </div>
         <div class="summary-right">
@@ -17,14 +52,14 @@
         </div>
       </div>
 
-      <!-- Questions -->
       <div class="questions-section">
-        <div v-for="(answer, index) in record.answers" :key="answer.id" class="question-card">
+        <div v-for="(answer, index) in record.answers" :key="answer.id" class="question-card" :class="{ unanswered: !answer.userAnswer }">
           <div class="question-header">
             <span class="q-num">第 {{ index + 1 }} 题</span>
             <el-tag :class="getTypeClass(answer.question?.type)" size="small">
               {{ getTypeName(answer.question?.type) }}
             </el-tag>
+            <el-tag v-if="!answer.userAnswer" type="info" size="small" effect="dark">未作答</el-tag>
             <span class="q-max-score">满分 {{ answer.question?.score }} 分</span>
             <span class="q-score" :class="getAnswerScoreClass(answer)">
               得分：{{ answer.score ?? '-' }}
@@ -59,14 +94,14 @@
               </div>
               <div class="value">{{ answer.question?.answer }}</div>
             </div>
-            <div class="answer-item user-answer" :class="{ wrong: answer.score < answer.question?.score }">
+            <div class="answer-item user-answer" :class="{ wrong: answer.score < answer.question?.score, unanswered: !answer.userAnswer }">
               <div class="label">
-                <el-icon :color="answer.score >= answer.question?.score ? '#67C23A' : '#F56C6C'">
-                  <component :is="answer.score >= answer.question?.score ? 'CircleCheck' : 'CircleClose'" />
+                <el-icon :color="getUserAnswerIconColor(answer)">
+                  <component :is="getUserAnswerIcon(answer)" />
                 </el-icon>
-                你的答案
+                {{ answer.userAnswer ? '你的答案' : '未作答' }}
               </div>
-              <div class="value">{{ answer.userAnswer || '(未作答)' }}</div>
+              <div class="value">{{ answer.userAnswer || '(空)' }}</div>
             </div>
           </div>
 
@@ -77,7 +112,6 @@
         </div>
       </div>
 
-      <!-- Back Button -->
       <div class="action-bar">
         <el-button @click="router.back()">返回</el-button>
         <el-button type="primary" @click="router.push(`/ranking/${record.paperId}`)">
@@ -89,7 +123,7 @@
 </template>
 
 <script setup>
-import { ref, onMounted } from 'vue'
+import { ref, computed, onMounted } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { getScoreDetail } from '@/api'
 
@@ -98,6 +132,10 @@ const router = useRouter()
 
 const loading = ref(false)
 const record = ref(null)
+
+const answeredCount = computed(() => record.value?.answers.filter(a => a.userAnswer).length || 0)
+const unansweredCount = computed(() => record.value?.answers.filter(a => !a.userAnswer).length || 0)
+const correctCount = computed(() => record.value?.answers.filter(a => a.score === a.question?.score && a.userAnswer).length || 0)
 
 const typeMap = {
   SINGLE_CHOICE: '单选题',
@@ -108,7 +146,6 @@ const typeMap = {
   ESSAY: '论述题'
 }
 
-// 格式化时间
 const formatTime = (time) => {
   if (!time) return '-'
   const date = new Date(time)
@@ -145,6 +182,16 @@ const getAnswerScoreClass = (answer) => {
   if (answer.score >= answer.question?.score) return 'full'
   if (answer.score > 0) return 'partial'
   return 'zero'
+}
+
+const getUserAnswerIcon = (answer) => {
+  if (!answer.userAnswer) return 'CircleClose'
+  return answer.score >= answer.question?.score ? 'CircleCheck' : 'CircleClose'
+}
+
+const getUserAnswerIconColor = (answer) => {
+  if (!answer.userAnswer) return '#909399'
+  return answer.score >= answer.question?.score ? '#67C23A' : '#F56C6C'
 }
 
 const parseOptions = (options) => {
@@ -186,17 +233,79 @@ onMounted(loadData)
     padding: 32px;
     display: flex;
     justify-content: space-between;
-    align-items: center;
+    align-items: flex-start;
     margin-bottom: 24px;
     color: #fff;
+    position: relative;
 
-    h2 {
-      font-size: 24px;
+    &.timeout {
+      background: linear-gradient(135deg, #f093fb 0%, #f5576c 100%);
+    }
+
+    .title-row {
+      display: flex;
+      align-items: center;
+      gap: 16px;
       margin-bottom: 12px;
+
+      h2 {
+        font-size: 24px;
+        margin: 0;
+      }
+
+      .timeout-tag {
+        font-size: 13px;
+        padding: 6px 12px;
+      }
     }
 
     .summary-info {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 16px;
       opacity: 0.9;
+      font-size: 13px;
+      margin-bottom: 16px;
+    }
+
+    .timeout-notice {
+      background: rgba(255, 255, 255, 0.2);
+      padding: 12px 16px;
+      border-radius: 8px;
+      font-size: 13px;
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      margin-bottom: 16px;
+    }
+
+    .answer-stats {
+      display: flex;
+      gap: 24px;
+
+      .stat-item {
+        text-align: center;
+        background: rgba(255, 255, 255, 0.15);
+        padding: 12px 20px;
+        border-radius: 8px;
+        min-width: 70px;
+
+        .stat-num {
+          display: block;
+          font-size: 24px;
+          font-weight: 700;
+          line-height: 1.2;
+        }
+
+        .stat-label {
+          font-size: 12px;
+          opacity: 0.9;
+        }
+
+        &.answered .stat-num { color: #E1F3D8; }
+        &.unanswered .stat-num { color: #FFE4E6; }
+        &.correct .stat-num { color: #D1FAE5; }
+      }
     }
 
     .score-circle {
@@ -230,6 +339,13 @@ onMounted(loadData)
     padding: 24px;
     margin-bottom: 16px;
     box-shadow: 0 2px 8px rgba(0, 0, 0, 0.05);
+    border-left: 4px solid #409EFF;
+    transition: all 0.2s;
+
+    &.unanswered {
+      border-left-color: #909399;
+      background: #FAFBFC;
+    }
 
     .question-header {
       display: flex;
@@ -333,6 +449,11 @@ onMounted(loadData)
 
         &.wrong {
           background: #FEF0F0;
+        }
+
+        &.unanswered {
+          background: #F5F7FA;
+          opacity: 0.7;
         }
       }
     }

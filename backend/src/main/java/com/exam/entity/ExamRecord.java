@@ -17,8 +17,9 @@ public class ExamRecord {
     private Long paperId;
     private LocalDateTime startTime;
     private LocalDateTime submitTime;
+    private LocalDateTime deadline;
     private Integer totalScore;
-    private String status;          // IN_PROGRESS, SUBMITTED
+    private String status;          // IN_PROGRESS, SUBMITTED, TIMEOUT
     private String gradingStatus;   // PENDING, GRADING, COMPLETED
     
     @TableField(exist = false)
@@ -29,4 +30,13 @@ public class ExamRecord {
     
     @TableField(exist = false)
     private List<AnswerRecord> answers;
+
+    @TableField(exist = false)
+    private Integer durationMinutes;
+
+    @TableField(exist = false)
+    private Integer answeredCount;
+
+    @TableField(exist = false)
+    private Integer totalQuestionCount;
 }

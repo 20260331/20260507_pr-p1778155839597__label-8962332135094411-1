@@ -40,7 +40,6 @@ public class ExamService {
             throw new BusinessException("试卷不可用");
         }
 
-        // Check if already has an in-progress exam
         ExamRecord existing = examRecordMapper.selectOne(
                 new LambdaQueryWrapper<ExamRecord>()
                         .eq(ExamRecord::getUserId, UserContext.getUserId())
@@ -48,19 +47,25 @@ public class ExamService {
                         .eq(ExamRecord::getStatus, "IN_PROGRESS")
         );
         if (existing != null) {
+            checkAndHandleTimeout(existing);
+            if ("TIMEOUT".equals(existing.getStatus())) {
+                throw new BusinessException("考试已超时，答卷已自动提交");
+            }
             return loadExamRecord(existing);
         }
 
-        // Create new exam record
+        LocalDateTime now = LocalDateTime.now();
+        LocalDateTime deadline = now.plusMinutes(paper.getDurationMinutes());
+
         ExamRecord record = new ExamRecord();
         record.setUserId(UserContext.getUserId());
         record.setPaperId(paperId);
-        record.setStartTime(LocalDateTime.now());
+        record.setStartTime(now);
+        record.setDeadline(deadline);
         record.setStatus("IN_PROGRESS");
         record.setGradingStatus("PENDING");
         examRecordMapper.insert(record);
 
-        // Create answer records for each question
         List<Question> questions = questionMapper.selectList(
                 new LambdaQueryWrapper<Question>()
                         .eq(Question::getPaperId, paperId)
@@ -74,7 +79,7 @@ public class ExamService {
             answerRecordMapper.insert(answer);
         }
 
-        log.info("User {} started exam for paper {}", UserContext.getUsername(), paper.getTitle());
+        log.info("User {} started exam for paper {} with deadline {}", UserContext.getUsername(), paper.getTitle(), deadline);
         return loadExamRecord(record);
     }
 
@@ -83,11 +88,103 @@ public class ExamService {
         if (record == null) {
             throw new BusinessException("考试记录不存在");
         }
-        // Check permission
         if (!record.getUserId().equals(UserContext.getUserId()) && !UserContext.isAdmin()) {
             throw new BusinessException("无权限查看此考试");
         }
+        checkAndHandleTimeout(record);
         return loadExamRecord(record);
+    }
+
+    public void checkTimeout(Long id) {
+        ExamRecord record = examRecordMapper.selectById(id);
+        if (record == null) {
+            throw new BusinessException("考试记录不存在");
+        }
+        checkAndHandleTimeout(record);
+        if ("TIMEOUT".equals(record.getStatus())) {
+            throw new BusinessException("考试已超时，答卷已自动提交");
+        }
+    }
+
+    private void checkAndHandleTimeout(ExamRecord record) {
+        if (!"IN_PROGRESS".equals(record.getStatus())) {
+            return;
+        }
+        if (record.getDeadline() != null && LocalDateTime.now().isAfter(record.getDeadline())) {
+            log.info("Exam record {} has timed out (lazy check), auto-submitting without new answers", record.getId());
+            record.setStatus("TIMEOUT");
+            record.setSubmitTime(LocalDateTime.now());
+            record.setGradingStatus("PENDING");
+            examRecordMapper.updateById(record);
+            autoGradeObjective(record.getId());
+        }
+    }
+
+    @Transactional
+    public void timeoutSubmit(SubmitExamRequest request) {
+        ExamRecord record = examRecordMapper.selectById(request.getExamRecordId());
+        if (record == null) {
+            throw new BusinessException("考试记录不存在");
+        }
+        if (!record.getUserId().equals(UserContext.getUserId())) {
+            throw new BusinessException("无权限");
+        }
+        if ("SUBMITTED".equals(record.getStatus()) || "TIMEOUT".equals(record.getStatus())) {
+            return;
+        }
+
+        if (request.getAnswers() != null) {
+            for (SubmitExamRequest.AnswerItem item : request.getAnswers()) {
+                AnswerRecord answer = answerRecordMapper.selectOne(
+                        new LambdaQueryWrapper<AnswerRecord>()
+                                .eq(AnswerRecord::getExamRecordId, record.getId())
+                                .eq(AnswerRecord::getQuestionId, item.getQuestionId())
+                );
+                if (answer != null && item.getAnswer() != null) {
+                    answer.setUserAnswer(item.getAnswer());
+                    answerRecordMapper.updateById(answer);
+                }
+            }
+        }
+
+        record.setStatus("TIMEOUT");
+        record.setSubmitTime(LocalDateTime.now());
+        record.setGradingStatus("PENDING");
+        examRecordMapper.updateById(record);
+
+        autoGradeObjective(record.getId());
+
+        log.info("Exam record {} timeout-submitted with {} answers saved", record.getId(),
+                request.getAnswers() != null ? request.getAnswers().size() : 0);
+    }
+
+    public void saveAnswers(SubmitExamRequest request) {
+        ExamRecord record = examRecordMapper.selectById(request.getExamRecordId());
+        if (record == null) {
+            throw new BusinessException("考试记录不存在");
+        }
+        if (!record.getUserId().equals(UserContext.getUserId())) {
+            throw new BusinessException("无权限");
+        }
+        if (!"IN_PROGRESS".equals(record.getStatus())) {
+            return;
+        }
+
+        if (request.getAnswers() != null) {
+            for (SubmitExamRequest.AnswerItem item : request.getAnswers()) {
+                AnswerRecord answer = answerRecordMapper.selectOne(
+                        new LambdaQueryWrapper<AnswerRecord>()
+                                .eq(AnswerRecord::getExamRecordId, record.getId())
+                                .eq(AnswerRecord::getQuestionId, item.getQuestionId())
+                );
+                if (answer != null && item.getAnswer() != null) {
+                    answer.setUserAnswer(item.getAnswer());
+                    answerRecordMapper.updateById(answer);
+                }
+            }
+        }
+
+        log.debug("Answers auto-saved for exam record {}", record.getId());
     }
 
     @Transactional
@@ -99,11 +196,15 @@ public class ExamService {
         if (!record.getUserId().equals(UserContext.getUserId())) {
             throw new BusinessException("无权限");
         }
-        if ("SUBMITTED".equals(record.getStatus())) {
+        if ("SUBMITTED".equals(record.getStatus()) || "TIMEOUT".equals(record.getStatus())) {
             throw new BusinessException("考试已提交");
         }
 
-        // Save answers
+        checkAndHandleTimeout(record);
+        if ("TIMEOUT".equals(record.getStatus())) {
+            throw new BusinessException("考试已超时，答卷已自动提交");
+        }
+
         if (request.getAnswers() != null) {
             for (SubmitExamRequest.AnswerItem item : request.getAnswers()) {
                 AnswerRecord answer = answerRecordMapper.selectOne(
@@ -118,13 +219,11 @@ public class ExamService {
             }
         }
 
-        // Update record status
         record.setStatus("SUBMITTED");
         record.setSubmitTime(LocalDateTime.now());
         record.setGradingStatus("PENDING");
         examRecordMapper.updateById(record);
 
-        // Auto-grade objective questions
         autoGradeObjective(record.getId());
 
         log.info("User {} submitted exam {}", UserContext.getUsername(), record.getId());
@@ -172,6 +271,7 @@ public class ExamService {
         Paper paper = paperMapper.selectById(record.getPaperId());
         if (paper != null) {
             record.setPaperTitle(paper.getTitle());
+            record.setDurationMinutes(paper.getDurationMinutes());
         }
 
         User user = userMapper.selectById(record.getUserId());

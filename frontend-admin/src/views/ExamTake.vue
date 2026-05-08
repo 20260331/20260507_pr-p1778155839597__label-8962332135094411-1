@@ -8,6 +8,13 @@
           <el-icon><Clock /></el-icon>
           剩余时间：{{ formatTime(remainingSeconds) }}
         </div>
+        <div class="auto-save-status">
+          <el-icon v-if="saving" class="is-loading"><Loading /></el-icon>
+          <span v-else-if="lastSaveTime" class="save-ok">
+            <el-icon><CircleCheck /></el-icon>
+            已自动保存
+          </span>
+        </div>
         <el-button type="primary" @click="handleSubmit" :loading="submitting">
           提交答卷
         </el-button>
@@ -110,7 +117,7 @@
 import { ref, computed, onMounted, onUnmounted, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { ElMessage, ElMessageBox } from 'element-plus'
-import { getExamRecord, submitExam } from '@/api'
+import { getExamRecord, submitExam, checkExamTimeout, timeoutSubmitExam, saveExamAnswers } from '@/api'
 
 const route = useRoute()
 const router = useRouter()
@@ -121,8 +128,12 @@ const record = ref(null)
 const currentIndex = ref(0)
 const remainingSeconds = ref(0)
 const multiAnswer = ref([])
+const lastSaveTime = ref(null)
+const saving = ref(false)
 
 let timer = null
+let pollTimer = null
+let autoSaveTimer = null
 
 const currentAnswer = computed(() => record.value?.answers[currentIndex.value])
 const currentQuestion = computed(() => currentAnswer.value?.question)
@@ -170,27 +181,47 @@ const formatTime = (seconds) => {
   return `${m}:${String(s).padStart(2, '0')}`
 }
 
+const buildAnswerPayload = () => ({
+  examRecordId: record.value.id,
+  answers: record.value.answers.map(a => ({
+    questionId: a.questionId,
+    answer: a.userAnswer
+  }))
+})
+
+const doAutoSave = async () => {
+  if (!record.value || saving.value) return
+  saving.value = true
+  try {
+    await saveExamAnswers(buildAnswerPayload())
+    lastSaveTime.value = new Date()
+  } catch {
+    // silently ignore auto-save errors
+  } finally {
+    saving.value = false
+  }
+}
+
 const loadData = async () => {
   loading.value = true
   try {
     const res = await getExamRecord(route.params.recordId)
     record.value = res.data
 
-    if (record.value.status === 'SUBMITTED') {
+    if (record.value.status === 'SUBMITTED' || record.value.status === 'TIMEOUT') {
       ElMessage.warning('该考试已提交')
       router.push('/score')
       return
     }
 
-    // Calculate remaining time
-    const startTime = new Date(record.value.startTime).getTime()
-    const duration = record.value.answers[0]?.question?.paperId 
-      ? 120 * 60 * 1000 // Default 120 minutes
-      : 120 * 60 * 1000
-    const endTime = startTime + duration
-    remainingSeconds.value = Math.max(0, Math.floor((endTime - Date.now()) / 1000))
+    const deadline = record.value.deadline
+      ? new Date(record.value.deadline).getTime()
+      : new Date(record.value.startTime).getTime() + (record.value.durationMinutes || 120) * 60 * 1000
+    remainingSeconds.value = Math.max(0, Math.floor((deadline - Date.now()) / 1000))
 
     startTimer()
+    startPolling()
+    startAutoSave()
   } finally {
     loading.value = false
   }
@@ -202,10 +233,48 @@ const startTimer = () => {
       remainingSeconds.value--
     } else {
       clearInterval(timer)
-      ElMessage.warning('考试时间到，自动提交答卷')
-      handleSubmit()
+      clearInterval(autoSaveTimer)
+      ElMessage.warning('考试时间到，正在自动提交答卷...')
+      handleTimeoutSubmit()
     }
   }, 1000)
+}
+
+const handleTimeoutSubmit = async () => {
+  submitting.value = true
+  try {
+    await timeoutSubmitExam(buildAnswerPayload())
+    ElMessage.warning('考试已超时，答卷已自动提交')
+    clearInterval(pollTimer)
+    router.push('/score')
+  } catch {
+    clearInterval(pollTimer)
+    router.push('/score')
+  } finally {
+    submitting.value = false
+  }
+}
+
+const startAutoSave = () => {
+  autoSaveTimer = setInterval(() => {
+    doAutoSave()
+  }, 30000)
+}
+
+const startPolling = () => {
+  pollTimer = setInterval(async () => {
+    try {
+      await checkExamTimeout(route.params.recordId)
+    } catch (e) {
+      if (e?.response?.data?.message?.includes('超时') || e?.response?.data?.message?.includes('已提交')) {
+        clearInterval(pollTimer)
+        clearInterval(timer)
+        clearInterval(autoSaveTimer)
+        ElMessage.warning('考试已超时，答卷已由服务端自动提交')
+        router.push('/score')
+      }
+    }
+  }, 30000)
 }
 
 const prevQuestion = () => {
@@ -247,15 +316,18 @@ const handleSubmit = async () => {
 
   submitting.value = true
   try {
-    await submitExam({
-      examRecordId: record.value.id,
-      answers: record.value.answers.map(a => ({
-        questionId: a.questionId,
-        answer: a.userAnswer
-      }))
-    })
+    await submitExam(buildAnswerPayload())
     ElMessage.success('提交成功')
+    clearInterval(pollTimer)
+    clearInterval(autoSaveTimer)
     router.push('/score')
+  } catch (e) {
+    if (e?.response?.data?.message?.includes('超时')) {
+      ElMessage.warning('考试已超时，答卷已由服务端自动提交')
+      clearInterval(pollTimer)
+      clearInterval(autoSaveTimer)
+      router.push('/score')
+    }
   } finally {
     submitting.value = false
   }
@@ -264,6 +336,8 @@ const handleSubmit = async () => {
 onMounted(loadData)
 onUnmounted(() => {
   if (timer) clearInterval(timer)
+  if (pollTimer) clearInterval(pollTimer)
+  if (autoSaveTimer) clearInterval(autoSaveTimer)
 })
 </script>
 
@@ -296,6 +370,22 @@ onUnmounted(() => {
       &.warning {
         color: #F56C6C;
         animation: blink 1s infinite;
+      }
+    }
+
+    .auto-save-status {
+      display: flex;
+      align-items: center;
+      gap: 4px;
+      font-size: 12px;
+      color: #909399;
+      min-width: 80px;
+
+      .save-ok {
+        display: flex;
+        align-items: center;
+        gap: 4px;
+        color: #67C23A;
       }
     }
   }

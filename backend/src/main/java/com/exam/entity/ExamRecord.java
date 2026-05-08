@@ -16,9 +16,11 @@ public class ExamRecord {
     private Long userId;
     private Long paperId;
     private LocalDateTime startTime;
+    private LocalDateTime endTime;
     private LocalDateTime submitTime;
     private Integer totalScore;
     private String status;          // IN_PROGRESS, SUBMITTED
+    private String submitMode;      // MANUAL, AUTO_TIMEOUT
     private String gradingStatus;   // PENDING, GRADING, COMPLETED
     
     @TableField(exist = false)

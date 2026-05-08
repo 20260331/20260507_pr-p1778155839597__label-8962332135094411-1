@@ -11,6 +11,7 @@ import org.springframework.util.StreamUtils;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Map;
 
 @Slf4j
 @Component
@@ -25,7 +26,6 @@ public class DatabaseInitializer implements CommandLineRunner {
         ClassPathResource resource = new ClassPathResource("schema.sql");
         String sql = StreamUtils.copyToString(resource.getInputStream(), StandardCharsets.UTF_8);
         
-        // 解析 SQL 语句，正确处理多行语句
         List<String> statements = parseSqlStatements(sql);
         
         for (String statement : statements) {
@@ -37,7 +37,36 @@ public class DatabaseInitializer implements CommandLineRunner {
                     statement.substring(0, Math.min(50, statement.length())), e.getMessage());
             }
         }
+
+        migrateExamRecordTable();
         log.info("Database initialization completed");
+    }
+
+    private void migrateExamRecordTable() {
+        try {
+            List<Map<String, Object>> columns = jdbcTemplate.queryForList("PRAGMA table_info(exam_record)");
+            boolean hasEndTime = columns.stream()
+                    .anyMatch(col -> "end_time".equals(col.get("name")));
+            boolean hasSubmitMode = columns.stream()
+                    .anyMatch(col -> "submit_mode".equals(col.get("name")));
+
+            if (!hasEndTime) {
+                log.info("Migrating exam_record table: adding end_time column");
+                jdbcTemplate.execute("ALTER TABLE exam_record ADD COLUMN end_time DATETIME");
+                jdbcTemplate.execute("UPDATE exam_record SET end_time = DATETIME(start_time, '+120 minutes') WHERE end_time IS NULL");
+            }
+
+            if (!hasSubmitMode) {
+                log.info("Migrating exam_record table: adding submit_mode column");
+                jdbcTemplate.execute("ALTER TABLE exam_record ADD COLUMN submit_mode VARCHAR(20)");
+            }
+
+            if (!hasEndTime || !hasSubmitMode) {
+                log.info("Migration completed");
+            }
+        } catch (Exception e) {
+            log.warn("Migration check failed: {}", e.getMessage());
+        }
     }
     
     private List<String> parseSqlStatements(String sql) {
@@ -47,17 +76,14 @@ public class DatabaseInitializer implements CommandLineRunner {
         for (String line : sql.split("\n")) {
             String trimmedLine = line.trim();
             
-            // 跳过空行和注释
             if (trimmedLine.isEmpty() || trimmedLine.startsWith("--")) {
                 continue;
             }
             
             current.append(line).append("\n");
             
-            // 如果行以分号结尾，则为完整语句
             if (trimmedLine.endsWith(";")) {
                 String stmt = current.toString().trim();
-                // 移除末尾分号
                 if (stmt.endsWith(";")) {
                     stmt = stmt.substring(0, stmt.length() - 1).trim();
                 }

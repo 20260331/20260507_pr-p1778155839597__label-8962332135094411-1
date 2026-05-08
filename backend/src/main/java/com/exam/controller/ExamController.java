@@ -1,6 +1,7 @@
 package com.exam.controller;
 
 import com.exam.common.Result;
+import com.exam.dto.SaveAnswerRequest;
 import com.exam.dto.SubmitExamRequest;
 import com.exam.entity.ExamRecord;
 import com.exam.entity.Paper;
@@ -31,6 +32,12 @@ public class ExamController {
     @GetMapping("/record/{id}")
     public Result<ExamRecord> getRecord(@PathVariable Long id) {
         return Result.success(examService.getExamRecord(id));
+    }
+
+    @PostMapping("/save")
+    public Result<Void> save(@Valid @RequestBody SaveAnswerRequest request) {
+        examService.saveAnswers(request);
+        return Result.success();
     }
 
     @PostMapping("/submit")

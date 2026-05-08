@@ -2,6 +2,7 @@ package com.exam.service;
 
 import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
 import com.exam.common.BusinessException;
+import com.exam.dto.SaveAnswerRequest;
 import com.exam.dto.SubmitExamRequest;
 import com.exam.entity.*;
 import com.exam.mapper.*;
@@ -13,6 +14,7 @@ import org.springframework.transaction.annotation.Transactional;
 
 import java.time.LocalDateTime;
 import java.util.List;
+import java.util.Objects;
 
 @Slf4j
 @Service
@@ -40,22 +42,31 @@ public class ExamService {
             throw new BusinessException("试卷不可用");
         }
 
-        // Check if already has an in-progress exam
+        Long currentUserId = UserContext.getUserId();
+
         ExamRecord existing = examRecordMapper.selectOne(
                 new LambdaQueryWrapper<ExamRecord>()
-                        .eq(ExamRecord::getUserId, UserContext.getUserId())
+                        .eq(ExamRecord::getUserId, currentUserId)
                         .eq(ExamRecord::getPaperId, paperId)
                         .eq(ExamRecord::getStatus, "IN_PROGRESS")
         );
         if (existing != null) {
+            checkAndAutoSubmitIfExpired(existing);
+            if ("SUBMITTED".equals(existing.getStatus())) {
+                return loadExamRecord(existing);
+            }
             return loadExamRecord(existing);
         }
 
-        // Create new exam record
+        LocalDateTime startTime = LocalDateTime.now();
+        int durationMinutes = Objects.requireNonNullElse(paper.getDurationMinutes(), 120);
+        LocalDateTime endTime = startTime.plusMinutes(durationMinutes);
+
         ExamRecord record = new ExamRecord();
-        record.setUserId(UserContext.getUserId());
+        record.setUserId(currentUserId);
         record.setPaperId(paperId);
-        record.setStartTime(LocalDateTime.now());
+        record.setStartTime(startTime);
+        record.setEndTime(endTime);
         record.setStatus("IN_PROGRESS");
         record.setGradingStatus("PENDING");
         examRecordMapper.insert(record);
@@ -83,11 +94,50 @@ public class ExamService {
         if (record == null) {
             throw new BusinessException("考试记录不存在");
         }
-        // Check permission
         if (!record.getUserId().equals(UserContext.getUserId()) && !UserContext.isAdmin()) {
             throw new BusinessException("无权限查看此考试");
         }
+        checkAndAutoSubmitIfExpired(record);
         return loadExamRecord(record);
+    }
+
+    @Transactional
+    public void checkAndAutoSubmitIfExpired(ExamRecord record) {
+        if ("SUBMITTED".equals(record.getStatus())) {
+            return;
+        }
+        if (record.getEndTime() != null && LocalDateTime.now().isAfter(record.getEndTime())) {
+            log.info("Auto-submitting expired exam record {}", record.getId());
+            doSubmit(record, "AUTO_TIMEOUT");
+        }
+    }
+
+    @Transactional
+    public void saveAnswers(SaveAnswerRequest request) {
+        ExamRecord record = examRecordMapper.selectById(request.getExamRecordId());
+        if (record == null) {
+            throw new BusinessException("考试记录不存在");
+        }
+        if (!record.getUserId().equals(UserContext.getUserId())) {
+            throw new BusinessException("无权限");
+        }
+        if ("SUBMITTED".equals(record.getStatus())) {
+            throw new BusinessException("考试已提交");
+        }
+        if (request.getAnswers() != null) {
+            for (SaveAnswerRequest.AnswerItem item : request.getAnswers()) {
+                AnswerRecord answer = answerRecordMapper.selectOne(
+                        new LambdaQueryWrapper<AnswerRecord>()
+                                .eq(AnswerRecord::getExamRecordId, record.getId())
+                                .eq(AnswerRecord::getQuestionId, item.getQuestionId())
+                );
+                if (answer != null) {
+                    answer.setUserAnswer(item.getAnswer());
+                    answerRecordMapper.updateById(answer);
+                }
+            }
+        }
+        log.debug("Saved answers for exam record {}", record.getId());
     }
 
     @Transactional
@@ -103,7 +153,6 @@ public class ExamService {
             throw new BusinessException("考试已提交");
         }
 
-        // Save answers
         if (request.getAnswers() != null) {
             for (SubmitExamRequest.AnswerItem item : request.getAnswers()) {
                 AnswerRecord answer = answerRecordMapper.selectOne(
@@ -118,16 +167,25 @@ public class ExamService {
             }
         }
 
-        // Update record status
+        String submitMode = request.getSubmitMode();
+        if (!"AUTO_TIMEOUT".equals(submitMode)) {
+            submitMode = "MANUAL";
+        }
+
+        doSubmit(record, submitMode);
+        log.info("User {} submitted exam {} mode={}", UserContext.getUsername(), record.getId(), submitMode);
+    }
+
+    private void doSubmit(ExamRecord record, String submitMode) {
+        if ("SUBMITTED".equals(record.getStatus())) {
+            return;
+        }
         record.setStatus("SUBMITTED");
+        record.setSubmitMode(submitMode);
         record.setSubmitTime(LocalDateTime.now());
         record.setGradingStatus("PENDING");
         examRecordMapper.updateById(record);
-
-        // Auto-grade objective questions
         autoGradeObjective(record.getId());
-
-        log.info("User {} submitted exam {}", UserContext.getUsername(), record.getId());
     }
 
     private void autoGradeObjective(Long examRecordId) {

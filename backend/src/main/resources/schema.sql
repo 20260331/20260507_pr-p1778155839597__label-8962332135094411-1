@@ -57,6 +57,7 @@ CREATE TABLE IF NOT EXISTS exam_record (
     paper_id INTEGER NOT NULL,
     start_time DATETIME NOT NULL,
     submit_time DATETIME,
+    deadline DATETIME,
     total_score INTEGER,
     status VARCHAR(20) DEFAULT 'IN_PROGRESS',
     grading_status VARCHAR(20) DEFAULT 'PENDING',
@@ -88,6 +89,9 @@ CREATE TABLE IF NOT EXISTS operation_log (
     ip VARCHAR(50),
     created_at DATETIME DEFAULT CURRENT_TIMESTAMP
 );
+
+-- 为已有 exam_record 表添加 deadline 列（安全执行，忽略已存在的情况）
+ALTER TABLE exam_record ADD COLUMN deadline DATETIME;
 
 -- 初始化管理员账号 (密码: admin123)
 INSERT OR IGNORE INTO sys_user (id, username, password, nickname, role) 

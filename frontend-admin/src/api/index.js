@@ -26,6 +26,9 @@ export const getAvailableExams = () => request.get('/exam/available')
 export const startExam = paperId => request.post(`/exam/start/${paperId}`)
 export const getExamRecord = id => request.get(`/exam/record/${id}`)
 export const submitExam = data => request.post('/exam/submit', data)
+export const checkExamTimeout = id => request.get(`/exam/check-timeout/${id}`)
+export const timeoutSubmitExam = data => request.post('/exam/timeout-submit', data)
+export const saveExamAnswers = data => request.post('/exam/save-answers', data)
 
 // Grading
 export const getPendingGrading = () => request.get('/grading/pending')

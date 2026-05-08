@@ -29,7 +29,7 @@ public class GradingService {
     public List<ExamRecord> getPendingList() {
         List<ExamRecord> records = examRecordMapper.selectList(
                 new LambdaQueryWrapper<ExamRecord>()
-                        .eq(ExamRecord::getStatus, "SUBMITTED")
+                        .in(ExamRecord::getStatus, "SUBMITTED", "TIMEOUT")
                         .in(ExamRecord::getGradingStatus, List.of("PENDING", "GRADING"))
                         .orderByAsc(ExamRecord::getSubmitTime)
         );

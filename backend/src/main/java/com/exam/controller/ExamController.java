@@ -38,4 +38,22 @@ public class ExamController {
         examService.submitExam(request);
         return Result.success();
     }
+
+    @GetMapping("/check-timeout/{id}")
+    public Result<Void> checkTimeout(@PathVariable Long id) {
+        examService.checkTimeout(id);
+        return Result.success();
+    }
+
+    @PostMapping("/timeout-submit")
+    public Result<Void> timeoutSubmit(@Valid @RequestBody SubmitExamRequest request) {
+        examService.timeoutSubmit(request);
+        return Result.success();
+    }
+
+    @PostMapping("/save-answers")
+    public Result<Void> saveAnswers(@Valid @RequestBody SubmitExamRequest request) {
+        examService.saveAnswers(request);
+        return Result.success();
+    }
 }

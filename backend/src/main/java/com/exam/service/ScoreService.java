@@ -27,7 +27,7 @@ public class ScoreService {
         List<ExamRecord> records = examRecordMapper.selectList(
                 new LambdaQueryWrapper<ExamRecord>()
                         .eq(ExamRecord::getUserId, UserContext.getUserId())
-                        .eq(ExamRecord::getStatus, "SUBMITTED")
+                        .in(ExamRecord::getStatus, "SUBMITTED", "TIMEOUT")
                         .orderByDesc(ExamRecord::getSubmitTime)
         );
         for (ExamRecord record : records) {
@@ -35,6 +35,14 @@ public class ScoreService {
             if (paper != null) {
                 record.setPaperTitle(paper.getTitle());
             }
+
+            List<AnswerRecord> answers = answerRecordMapper.selectList(
+                    new LambdaQueryWrapper<AnswerRecord>().eq(AnswerRecord::getExamRecordId, record.getId())
+            );
+            int total = answers.size();
+            long answered = answers.stream().filter(a -> a.getUserAnswer() != null && !a.getUserAnswer().isBlank()).count();
+            record.setTotalQuestionCount(total);
+            record.setAnsweredCount((int) answered);
         }
         return records;
     }
@@ -81,7 +89,7 @@ public class ScoreService {
         List<ExamRecord> records = examRecordMapper.selectList(
                 new LambdaQueryWrapper<ExamRecord>()
                         .eq(ExamRecord::getPaperId, paperId)
-                        .eq(ExamRecord::getStatus, "SUBMITTED")
+                        .in(ExamRecord::getStatus, "SUBMITTED", "TIMEOUT")
                         .eq(ExamRecord::getGradingStatus, "COMPLETED")
                         .orderByDesc(ExamRecord::getTotalScore)
         );
